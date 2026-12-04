@@ -516,12 +516,41 @@ let hasRenderedOnce = false;
 let hasAutoRunNWP = false;
 let currentRainStartTime = null, currentRainEndTime = null;
 window._futureRainTime = null;
-let accuracyCircle = null;   // GPS accuracy circle (Google Maps जैसा)
-let accuracyBadge = null;    // Accuracy दिखाने वाला badge
-let watchId = null;          // watchPosition ID
-let bestAccuracy = Infinity; // सबसे अच्छी accuracy याद रखें
+let accuracyCircle = null;
+let accuracyBadge = null;
+let watchId = null;
+let bestAccuracy = Infinity;
 let bestLat = null, bestLon = null;
 
+// ===== MAP LOCATION CACHE =====
+function saveMapCache(lat, lon, zoom) {
+    try {
+        localStorage.setItem('mausam_map_cache', JSON.stringify({
+            lat: lat, lon: lon, zoom: zoom || 11, ts: Date.now()
+        }));
+    } catch(e){}
+}
+function loadMapCache() {
+    try {
+        const c = JSON.parse(localStorage.getItem('mausam_map_cache'));
+        if (c && typeof c.lat === 'number' && typeof c.lon === 'number') return c;
+    } catch(e){}
+    return null;
+}
+
+// Map move/zoom पर cache auto-save
+function bindMapCacheSave() {
+    if (map) {
+        map.on('moveend', () => {
+            const c = map.getCenter();
+            saveMapCache(c.lat, c.lng, map.getZoom());
+        });
+        map.on('zoomend', () => {
+            const c = map.getCenter();
+            saveMapCache(c.lat, c.lng, map.getZoom());
+        });
+    }
+}
 /* ===================== MAP & SATELLITE LOGIC ===================== */
 const mapLayers = {
     street: () => L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { attribution: '© CartoDB' }),
@@ -530,14 +559,15 @@ const mapLayers = {
     satellite: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: '© Esri' })
 };
 
-function initMap(lat, lon) {
-    if (typeof L === 'undefined') { setTimeout(() => initMap(lat, lon), 150); return; }
+function initMap(lat, lon, zoom) {
+    if (typeof L === 'undefined') { setTimeout(() => initMap(lat, lon, zoom), 150); return; }
+    const z = zoom || 11;
     if (isMapInitialized && map) { 
-        map.setView([lat, lon], 11); 
+        map.setView([lat, lon], z); 
         if(marker) marker.setLatLng([lat, lon]); 
         return; 
     }
-    map = L.map('interactiveMap', { preferCanvas: true }).setView([lat, lon], 11);
+    map = L.map('interactiveMap', { preferCanvas: true }).setView([lat, lon], z);
     currentLayer = mapLayers.satellite(); 
     currentLayer.addTo(map);
     marker = L.marker([lat, lon], { draggable: true }).addTo(map);
@@ -549,7 +579,9 @@ function initMap(lat, lon) {
         marker.setLatLng(e.latlng); 
         loadWeatherData(e.latlng.lat, e.latlng.lng, `अक्षांश: ${e.latlng.lat.toFixed(4)}, देशांतर: ${e.latlng.lng.toFixed(4)}`); 
     });
-    isMapInitialized = true;
+        isMapInitialized = true;
+    // Map move/zoom पर cache auto-save
+    bindMapCacheSave();
     setTimeout(() => map.invalidateSize(), 200);
 }
 
@@ -858,9 +890,12 @@ function getWindStormInfo(weather){
 /* ===================== LOAD & RENDER ===================== */
 function loadWeatherData(lat, lon, cityName) {
     currentLat = lat; currentLon = lon;
-    currentCity = cityName || `अक्षांश: ${lat.toFixed(4)}, देशांतर: ${lon.toFixed(4)}`;
+    // हमेशा सिर्फ अक्षांश/देशांतर दिखाएं, शहर का नाम कभी नहीं
+    currentCity = `अक्षांश: ${lat.toFixed(4)}, देशांतर: ${lon.toFixed(4)}`;
     $('locationDisplay').innerHTML = `📍 ${currentCity}`;
     updateMap(lat, lon);
+    // Map location cache में सेव करें
+    saveMapCache(lat, lon, map ? map.getZoom() : 11);
     
     const now = new Date();
     $('datePanel').innerHTML = `${now.toLocaleDateString('hi-IN', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} <span style="font-size:0.95rem;opacity:0.7;margin-left:8px;">${now.toLocaleTimeString('hi-IN', {hour: '2-digit', minute:'2-digit'})}</span>`;
@@ -1410,10 +1445,16 @@ async function runSimulation() {
             <div>अनुमानित बारिश: <b>${getRainText(H.precipitation?.[0] || 0)}</b></div>
             <div>तूफान का खतरा: <b style="color:${stormRisk>50?'#ef4444':'#10b981'}">${stormRisk}%</b></div>
         </div>`;
-    $('stage-8').classList.replace('active','completed');
+       $('stage-8').classList.replace('active','completed');
     $('badge-8').className = 'nwp-badge done'; $('badge-8').textContent = 'संपन्न';
     $('nwp-terminal').innerHTML += `<br><span style="color:#10b981">> NWP सिमुलेशन सफल रहा। परिणाम तैयार है।</span>`;
     $('runNWP').disabled = false;
+    
+    // ✅ NWP पूरा होने पर home page (map) पर auto-scroll
+    setTimeout(() => {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (map) setTimeout(() => map.invalidateSize(), 500);
+    }, 800);
 }
 
 /* ===================== 3D GLOBE ===================== */
@@ -1495,7 +1536,8 @@ $('searchInput').addEventListener('input', async () => {
 $('searchResults').addEventListener('click', e => {
     const item = e.target.closest('.result-item');
     if (!item || !item.dataset.lat) return;
-    loadWeatherData(parseFloat(item.dataset.lat), parseFloat(item.dataset.lon), item.dataset.name);
+    // cityName ignore करें, सिर्फ lat/lon भेजें
+    loadWeatherData(parseFloat(item.dataset.lat), parseFloat(item.dataset.lon), null);
     $('searchResults').style.display = 'none';
     $('searchInput').value = '';
 });
@@ -1508,9 +1550,10 @@ $('searchBtn').addEventListener('click', async () => {
             headers: { 'User-Agent': 'MousamWeatherApp/1.0 (divy@example.com)' }
         });
         const data = await res.json();
-        if(data.length === 0) return alert('शहर नहीं मिला। कृपया सही नाम डालें।');
+        if(data.length === 0) return alert('कोई परिणाम नहीं मिला। कृपया सही नाम डालें।');
         const it = data[0];
-        loadWeatherData(parseFloat(it.lat), parseFloat(it.lon), it.display_name.split(',')[0]);
+        // cityName = null, सिर्फ lat/lon दिखेगा
+        loadWeatherData(parseFloat(it.lat), parseFloat(it.lon), null);
         $('searchResults').style.display = 'none';
     } catch(err) { alert('खोज विफल रही। इंटरनेट जांचें।'); }
 });
@@ -1519,7 +1562,7 @@ $('manualGoBtn').addEventListener('click', () => {
     const lat = parseFloat($('latInput').value);
     const lon = parseFloat($('lonInput').value);
     if (!isNaN(lat) && !isNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-        loadWeatherData(lat, lon, `अक्षांश: ${lat.toFixed(4)}, देशांतर: ${lon.toFixed(4)}`);
+        loadWeatherData(lat, lon, null);
     } else {
         alert('कृपया वैध अक्षांश (-90 से 90) और देशांतर (-180 से 180) डालें।');
     }
@@ -1530,7 +1573,6 @@ $('locateMeBtn').addEventListener('click', () => {
     btn.innerHTML = '📡 GPS से सटीक लोकेशन खोज रहे हैं...';
     btn.disabled = true;
     
-    // पुरानी watchPosition बंद करें
     if (watchId != null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
     bestAccuracy = Infinity; bestLat = null; bestLon = null;
     
@@ -1542,14 +1584,9 @@ $('locateMeBtn').addEventListener('click', () => {
             if (acc < bestAccuracy){ bestAccuracy = acc; bestLat = lat; bestLon = lon; }
             updateMap(lat, lon, acc);
             
-            // 500m से बेहतर accuracy या 4 attempts पर रुक जाएं
             if (acc < 500 || attempts >= 4){
-                try {
-                    const city = await reverseGeocode(bestLat || lat, bestLon || lon);
-                    loadWeatherData(bestLat || lat, bestLon || lon, city);
-                } catch(e){
-                    loadWeatherData(bestLat || lat, bestLon || lon, `अक्षांश: ${(bestLat||lat).toFixed(4)}, देशांतर: ${(bestLon||lon).toFixed(4)}`);
-                }
+                // cityName = null, सिर्फ lat/lon दिखेगा
+                loadWeatherData(bestLat || lat, bestLon || lon, null);
                 btn.innerHTML = '📍 मेरा मौसम देखें';
                 btn.disabled = false;
                 if (watchId != null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
@@ -1557,7 +1594,7 @@ $('locateMeBtn').addEventListener('click', () => {
                 btn.innerHTML = `📡 सटीकता सुधार रहे हैं... (±${Math.round(acc)}m, try ${attempts}/4)`;
             }
         },
-        err => {
+                err => {
             let msg = '';
             if (err.code === 1) msg = 'लोकेशन permission denied। ब्राउज़र settings में allow करें।';
             else if (err.code === 2) msg = 'GPS signal नहीं मिला। बाहर जाएं या Wi-Fi चालू करें।';
@@ -1567,6 +1604,11 @@ $('locateMeBtn').addEventListener('click', () => {
             btn.innerHTML = '📍 मेरा मौसम देखें';
             btn.disabled = false;
             if (watchId != null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
+            // Cached location पर fallback
+            const cached = loadMapCache();
+            if (cached){
+                loadWeatherData(cached.lat, cached.lon, null);
+            }
         },
         { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
@@ -1589,7 +1631,7 @@ $('refreshBtn').addEventListener('click', () => {
 });
 
 $('homeBtn').addEventListener('click', () => {
-    loadWeatherData(19.09, 72.87, "मुंबई, महाराष्ट्र");
+    loadWeatherData(19.09, 72.87, null);
 });
 
 $('menuBtn').addEventListener('click', () => $('drawerOverlay').classList.add('active'));
@@ -1735,73 +1777,83 @@ setInterval(updateLiveBadge, 1000);
 window.addEventListener('online', updateLiveBadge);
 window.addEventListener('offline', updateLiveBadge);
 
-// APP STARTUP — Google Maps जैसी सटीक लोकेशन
-setTimeout(() => {
-    initMap(currentLat, currentLon);
+// APP STARTUP — Permission → GPS → Cache → Auto-refresh
+setTimeout(async () => {
+    // 1. पुराना cached location लोड करें (fallback के लिए)
+    const cached = loadMapCache();
+    const startLat = cached ? cached.lat : currentLat;
+    const startLon = cached ? cached.lon : currentLon;
+    const startZoom = cached ? cached.zoom : 11;
+    
+    // 2. Map तुरंत दिखाएं (cached location पर) ताकि user को खाली screen न दिखे
+    initMap(startLat, startLon, startZoom);
+    
     if (!navigator.geolocation){
         $('content').innerHTML = '<div class="error">⚠️ आपका ब्राउज़र GPS सपोर्ट नहीं करता। कृपया शहर खोजें।</div>';
-        loadWeatherData(19.09, 72.87, "मुंबई, महाराष्ट्र");
+        $('locationDisplay').innerHTML = `📍 अक्षांश: ${startLat.toFixed(4)}, देशांतर: ${startLon.toFixed(4)}`;
+        loadWeatherData(startLat, startLon, null);
         return;
     }
     
-    // 🎯 "Locating..." animation दिखाएं
-    $('content').innerHTML = '<div class="loading" style="font-size:1.2rem;padding:60px 20px;text-align:center;">📡 GPS सैटेलाइट से सटीक स्थान प्राप्त हो रहा है...<br><br><div class="locating-pulse" style="position:relative;top:auto;left:auto;transform:none;margin:20px auto;"></div><span style="font-size:.85rem;opacity:.7;">कृपया 10-20 सेकंड प्रतीक्षा करें<br>अधिक सटीकता के लिए बाहर जाएं (मोबाइल पर)</span></div>';
+    // 3. Permission मांगें और waiting screen दिखाएं
+    $('content').innerHTML = '<div class="loading" style="font-size:1.2rem;padding:60px 20px;text-align:center;">📡 GPS सैटेलाइट से सटीक स्थान प्राप्त हो रहा है...<br><br><div class="locating-pulse" style="position:relative;top:auto;left:auto;transform:none;margin:20px auto;"></div><span style="font-size:.85rem;opacity:.7;">कृपया ब्राउज़र popup में <b>Allow</b> दबाएं<br>10-20 सेकंड प्रतीक्षा करें</span></div>';
+    $('locationDisplay').innerHTML = '📍 लोकेशन permission की प्रतीक्षा...';
     
     let attempts = 0;
-    const maxAttempts = 3;
+    const maxAttempts = 4;
     
-    // 🔄 watchPosition — लगातार accuracy सुधारेगा (Google Maps जैसा)
+    // 4. watchPosition — लगातार accuracy सुधारेगा
     watchId = navigator.geolocation.watchPosition(
         async pos => {
             attempts++;
             const lat = pos.coords.latitude;
             const lon = pos.coords.longitude;
-            const acc = pos.coords.accuracy; // meters में accuracy
+            const acc = pos.coords.accuracy;
             
-            // सबसे अच्छी accuracy वाली जगह याद रखें
             if (acc < bestAccuracy){
                 bestAccuracy = acc;
                 bestLat = lat;
                 bestLon = lon;
             }
             
-            // Map पर तुरंत दिखाएं (accuracy circle के साथ)
+            // Map पर तुरंत दिखाएं
             updateMap(lat, lon, acc);
+            $('locationDisplay').innerHTML = `📍 अक्षांश: ${lat.toFixed(4)}, देशांतर: ${lon.toFixed(4)} (±${Math.round(acc)}m)`;
             
-            // अगर accuracy अच्छी है (<500m) या 3 attempts हो गए, तो weather लोड करें
+            // अच्छी accuracy (<500m) या 4 attempts पर weather लोड करें
             if (acc < 500 || attempts >= maxAttempts){
-                try {
-                    const city = await reverseGeocode(bestLat || lat, bestLon || lon);
-                    loadWeatherData(bestLat || lat, bestLon || lon, city);
-                } catch(e){
-                    loadWeatherData(bestLat || lat, bestLon || lon, `अक्षांश: ${(bestLat||lat).toFixed(4)}, देशांतर: ${(bestLon||lon).toFixed(4)}`);
-                }
+                // सिर्फ lat/lon, कोई city name नहीं
+                loadWeatherData(bestLat || lat, bestLon || lon, null);
+                
                 // 30 सेकंड बाद watchPosition बंद करें (battery बचाने के लिए)
                 setTimeout(() => { if (watchId != null) navigator.geolocation.clearWatch(watchId); watchId = null; }, 30000);
             }
         },
         err => {
-            let msg = 'GPS त्रुटि: ';
-            if (err.code === 1) msg += 'लोकेशन permission denied। ब्राउज़र settings में allow करें।';
-            else if (err.code === 2) msg += 'GPS signal नहीं मिला। बाहर जाएं या Wi-Fi चालू करें।';
-            else if (err.code === 3) msg += 'समय समाप्त। कृपया "मेरा मौसम देखें" बटन दबाएं।';
-            else msg += err.message;
-            $('content').innerHTML = `<div class="error">⚠️ ${msg}</div>`;
-            $('locationDisplay').innerHTML = '📍 लोकेशन उपलब्ध नहीं';
-            loadWeatherData(19.09, 72.87, "मुंबई, महाराष्ट्र");
+            let msg = '';
+            if (err.code === 1) msg = 'लोकेशन permission denied। ब्राउज़र settings में allow करें।';
+            else if (err.code === 2) msg = 'GPS signal नहीं मिला। बाहर जाएं या Wi-Fi चालू करें।';
+            else if (err.code === 3) msg = 'समय समाप्त। कृपया "मेरा मौसम देखें" बटन दबाएं।';
+            else msg = err.message;
+            
+            // GPS fail → cached location पर fallback
+            $('content').innerHTML = `<div class="error">⚠️ ${msg}<br>पुराने cached location पर fallback कर रहे हैं।</div>`;
+            $('locationDisplay').innerHTML = `📍 अक्षांश: ${startLat.toFixed(4)}, देशांतर: ${startLon.toFixed(4)} (cached)`;
+            loadWeatherData(startLat, startLon, null);
         },
         { 
-            enableHighAccuracy: true,   // GPS use करे (IP नहीं)
-            timeout: 20000,             // 20 सेकंड तक try करे
-            maximumAge: 0               // पुरानी cached location use न करे
+            enableHighAccuracy: true,
+            timeout: 20000,
+            maximumAge: 0
         }
     );
     
-    // Safety: अगर 25 सेकंड में कुछ न हो, तो default पर जाएं
+    // 5. Safety: 25 सेकंड में कुछ न हो तो cached location दिखाएं
     setTimeout(() => {
         if (!hasRenderedOnce){
-            $('content').innerHTML = '<div class="error">⏱️ GPS में समय लग रहा है। डिफ़ॉल्ट मुंबई दिखा रहे हैं।<br>नीचे "मेरा मौसम देखें" बटन दबाकर फिर try करें।</div>';
-            loadWeatherData(19.09, 72.87, "मुंबई, महाराष्ट्र");
+            $('content').innerHTML = '<div class="error">⏱️ GPS में समय लग रहा है। Cached location दिखा रहे हैं।<br>नीचे "मेरा मौसम देखें" बटन दबाकर फिर try करें।</div>';
+            $('locationDisplay').innerHTML = `📍 अक्षांश: ${startLat.toFixed(4)}, देशांतर: ${startLon.toFixed(4)} (cached)`;
+            loadWeatherData(startLat, startLon, null);
         }
     }, 25000);
 }, 500);
